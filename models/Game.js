@@ -10,7 +10,7 @@ const gameSchema = new mongoose.Schema({
 
   openingHour: { type: Number, default: 9 },   
   closingHour: { type: Number, default: 22 },  
-  slotDuration: { type: Number, default: 4 },  
+  slotDuration: { type: Number, default: 60 },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Game', gameSchema);

@@ -7,13 +7,13 @@ const bookingSchema = new mongoose.Schema(
 
     venueId: {
       type: mongoose.Schema.Types.ObjectId,
-      ref: "Venue",
+      ref: "Game",
       required: true,
     },
 
     date: { type: String, required: true },
     time: { type: String, required: true },
-
+    people: { type: Number, default: 1, min: 1 },
     price: { type: Number, required: true },
 
     paymentStatus: {
@@ -23,10 +23,14 @@ const bookingSchema = new mongoose.Schema(
     },
 
     transactionId: { type: String, default: null },
+    paypalOrderId: { type: String, default: null },
+    amountPaid: { type: Number, default: null },
+    paymentDate: { type: Date, default: null },
+    ticketEmailSent: { type: Boolean, default: false },
 
     status: {
       type: String,
-      enum: ["Confirmed", "Cancelled"],
+      enum: ["Pending", "Confirmed", "Cancelled"],
       default: "Confirmed",
     },
   },

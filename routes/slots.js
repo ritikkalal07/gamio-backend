@@ -2,12 +2,13 @@ const express = require("express");
 const router = express.Router();
 const Slot = require("../models/Slot");
 const Game = require("../models/Game");
+const { protect, adminOnly } = require("../middleware/authMiddleware");
 
 /* 
    ADMIN → CREATE SLOTS  
    POST /api/slots/admin
  */
-router.post("/admin", async (req, res) => {
+router.post("/admin", protect, adminOnly, async (req, res) => {
   try {
     const {
       venueId,
@@ -35,7 +36,25 @@ router.post("/admin", async (req, res) => {
     }
 
     const gameLocation = game.place;
-    const start = new Date(startDate);
+    const start = new Date(`${startDate}T00:00:00.000Z`);
+    const duration = Number(slotDurationMinutes);
+    const dayCount = Number(days);
+    const slotPrice = Number(price);
+    if (
+      Number.isNaN(start.getTime())
+      || !/^\d{2}:\d{2}$/.test(openTime)
+      || !/^\d{2}:\d{2}$/.test(closeTime)
+      || !Number.isInteger(duration)
+      || duration <= 0
+      || !Number.isInteger(dayCount)
+      || dayCount < 1
+      || dayCount > 30
+      || !Number.isFinite(slotPrice)
+      || slotPrice < 0
+      || closeTime <= openTime
+    ) {
+      return res.status(400).json({ success: false, message: "Invalid slot schedule." });
+    }
     const created = [];
 
     function addMinutes(timeStr, minutes) {
@@ -45,17 +64,16 @@ router.post("/admin", async (req, res) => {
       return date.toTimeString().slice(0, 5);
     }
 
-    for (let d = 0; d < Number(days); d++) {
+    for (let d = 0; d < dayCount; d++) {
       const curr = new Date(start);
-      curr.setDate(start.getDate() + d);
+      curr.setUTCDate(start.getUTCDate() + d);
 
-      const dateStr = curr.toISOString().split("T")[0];
-      const dateObj = new Date(dateStr);
+      const dateObj = new Date(curr.toISOString().split("T")[0]);
 
       let cursor = openTime;
 
       while (true) {
-        const endTime = addMinutes(cursor, slotDurationMinutes);
+        const endTime = addMinutes(cursor, duration);
 
         if (!endTime || endTime <= cursor) break;
         if (endTime > closeTime) break;
@@ -72,8 +90,8 @@ router.post("/admin", async (req, res) => {
             venueId,
             date: dateObj,
             startTime: cursor,
-            slotDurationMinutes: Number(slotDurationMinutes),
-            price: Number(price),
+            slotDurationMinutes: duration,
+            price: slotPrice,
             location: gameLocation,
             isBooked: false,
           });
@@ -104,7 +122,20 @@ router.post("/admin", async (req, res) => {
 /* 
    ADMIN → GET ALL SLOTS FOR VENUE
  */
-router.get("/admin/:venueId", async (req, res) => {
+router.get("/admin", protect, adminOnly, async (req, res) => {
+  try {
+    const filter = req.query.venueId ? { venueId: req.query.venueId } : {};
+    const slots = await Slot.find(filter)
+      .populate("venueId", "name place")
+      .sort({ date: 1, startTime: 1 });
+    res.json({ success: true, slots });
+  } catch (err) {
+    console.error("Fetch admin slots error:", err);
+    res.status(500).json({ success: false, message: "Failed to fetch slots" });
+  }
+});
+
+router.get("/admin/:venueId", protect, adminOnly, async (req, res) => {
   try {
     const { venueId } = req.params;
 
@@ -122,7 +153,7 @@ router.get("/admin/:venueId", async (req, res) => {
 /* 
    ADMIN → DELETE SLOT
  */
-router.delete("/admin/:id", async (req, res) => {
+router.delete("/admin/:id", protect, adminOnly, async (req, res) => {
   try {
     const slot = await Slot.findById(req.params.id);
 

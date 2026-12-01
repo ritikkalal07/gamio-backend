@@ -22,7 +22,7 @@ async function createAndSendOtp(userId, email, type = "login") {
 /* -------------------------------------------------------------------------- */
 exports.signup = async (req, res) => {
   try {
-    const { name, email, password, user_type } = req.body;
+    const { name, email, password } = req.body;
     if (!name || !email || !password) {
       return res.status(400).json({ success: false, message: "Missing fields" });
     }
@@ -46,7 +46,6 @@ exports.signup = async (req, res) => {
       email,
       password: hash,
       isVerified: false,
-      user_type: user_type && ["user", "admin"].includes(user_type) ? user_type : undefined,
     });
 
     await createAndSendOtp(user._id, user.email, "signup");

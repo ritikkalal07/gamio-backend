@@ -23,11 +23,15 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
-      - key: HAPIO_API_KEY
+      - key: PAYPAL_CLIENT_ID
         sync: false
-      - key: REACT_APP_PAYPAL_CLIENT_ID
+      - key: PAYPAL_SECRET
         sync: false
-      - key: OTP_EXPIRES_MINUTES
-        sync: false
-      - key: RESEND_OTP_COOLDOWN_SECONDS
-        sync: false
+      - key: PAYPAL_API_BASE_URL
+        value: https://api-m.sandbox.paypal.com
+      - key: PAYPAL_INR_TO_USD_RATE
+        value: "84"
+      - key: EMAIL_SECURE
+        value: "false"
+      - key: OTP_EXPIRE_MINUTES
+        value: "5"

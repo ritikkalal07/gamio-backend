@@ -1,425 +1,186 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
-const Booking = require("../models/BookModel.js");
-const Game = require("../models/Game.js");
-const nodemailer = require("nodemailer");
-const PDFDocument = require("pdfkit");
-const fs = require("fs");
-const path = require("path");
-const { protect } = require("../middleware/authMiddleware.js");
+const Booking = require("../models/BookModel");
+const Game = require("../models/Game");
 const Slot = require("../models/Slot");
+const User = require("../models/User");
+const { protect, adminOnly } = require("../middleware/authMiddleware");
 
-// Email transporter
-const transporter = nodemailer.createTransport({
-  service: "gmail",
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-});
+async function releaseSlot(booking) {
+  await Slot.findOneAndUpdate(
+    {
+      venueId: booking.venueId,
+      date: new Date(`${booking.date}T00:00:00.000Z`),
+      startTime: booking.time,
+    },
+    { isBooked: false }
+  );
+}
 
-/* ------------------------------------
-   📌 USER BOOK SLOT
------------------------------------- */
 router.post("/book", protect, async (req, res) => {
+  let reservedSlot;
   try {
-    const {
-      username,
-      email,
-      venueId,
-      date,
-      time,
-      people,
-      price,
-    } = req.body;
-
-
-    if (!venueId || !date || !time || !email) {
-      return res.status(400).json({
-        success: false,
-        message: "All fields are required.",
-      });
+    const { venueId, date, time, people = 1 } = req.body;
+    if (!venueId || !date || !time || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ success: false, message: "Venue, date and time are required." });
     }
 
-    // Check existing booking for same slot
-    const existing = await Booking.findOne({
-      venueId,
-      date,
-      time,
-      status: { $in: ["Pending", "Confirmed"] },
-    });
-
-    if (existing) {
-      return res.status(409).json({
-        success: false,
-        message: "This slot is already booked.",
-      });
+    const bookingDate = new Date(`${date}T00:00:00.000Z`);
+    if (Number.isNaN(bookingDate.getTime()) || bookingDate.toISOString().slice(0, 10) !== date) {
+      return res.status(400).json({ success: false, message: "Booking date is invalid." });
+    }
+    if (!mongoose.isValidObjectId(venueId)) {
+      return res.status(400).json({ success: false, message: "Venue is invalid." });
     }
 
-    // Get game details
-    const game = await Game.findById(venueId);
-    if (!game) {
-      return res.status(404).json({
-        success: false,
-        message: "Game not found.",
-      });
+    const playerCount = Number(people);
+    if (!Number.isInteger(playerCount) || playerCount < 1) {
+      return res.status(400).json({ success: false, message: "Player count must be at least one." });
     }
 
-    // Create booking
-    const booking = await Booking.create({
-      username,
-      email,
-      venueId,
-      date,
-      time,
-      people,
-      price,
-      status: "Confirmed",
-    });
+    const [game, user] = await Promise.all([
+      Game.findById(venueId).select("players"),
+      User.findById(req.user.id).select("name email"),
+    ]);
+    if (!game) return res.status(404).json({ success: false, message: "Venue not found." });
+    if (!user) return res.status(401).json({ success: false, message: "Account not found. Please sign in again." });
+    if (playerCount > game.players) {
+      return res.status(400).json({ success: false, message: "Player count exceeds the venue capacity." });
+    }
 
-    // Mark slot as booked
-    await Slot.findOneAndUpdate(
-      { venueId, date, startTime: time },
-      { isBooked: true }
+    reservedSlot = await Slot.findOneAndUpdate(
+      { venueId, date: bookingDate, startTime: time, isBooked: false },
+      { isBooked: true },
+      { new: true }
     );
+    if (!reservedSlot) {
+      return res.status(409).json({ success: false, message: "This slot is unavailable. Choose another time." });
+    }
 
-    // ------------------------------
-    //  PDF Ticket Generation
-    // ------------------------------
-
-    const ticketsDir = path.join(__dirname, "../tickets");
-    if (!fs.existsSync(ticketsDir)) fs.mkdirSync(ticketsDir);
-
-    const pdfPath = path.join(ticketsDir, `ticket-${booking._id}.pdf`);
-    const doc = new PDFDocument({ margin: 40 });
-
-    doc.pipe(fs.createWriteStream(pdfPath));
-
-    // HEADER
-    doc
-      .fontSize(28)
-      .fillColor("#2563eb")
-      .text("🎟️ Gamio - Official Game Ticket", { align: "center" });
-    doc.moveDown();
-
-    // SEPARATOR
-    doc.moveTo(40, doc.y).lineTo(570, doc.y).strokeColor("#2563eb").stroke();
-    doc.moveDown();
-
-    // BOOKING INFO
-    doc.fontSize(16).fillColor("black").text("Booking Details:", { underline: true });
-    doc.moveDown(0.5);
-
-    doc.fontSize(14);
-    doc.text(`Name: ${username}`);
-    doc.text(`Email: ${email}`);
-    doc.text(`Game: ${game.name}`);
-    doc.text(`Date: ${date}`);
-    doc.text(`Time: ${time}`);
-    doc.text(`Players: ${people}`);
-    doc.text(`Total Price: ₹${price * people}`);
-
-    doc.moveDown();
-    doc.text("Thank you for booking with Gamio!", {
-      align: "center",
-      color: "#2563eb",
+    const booking = await Booking.create({
+      username: user.name,
+      email: user.email,
+      venueId,
+      date,
+      time,
+      people: playerCount,
+      price: reservedSlot.price,
+      status: "Pending",
     });
 
-    doc.end();
-
-    const emailHtml = `
-      <div style="font-family: Arial, sans-serif; background:#f4f4f4; padding:20px;">
-        <div style="
-          max-width:600px;
-          margin:auto;
-          background:white;
-          padding:25px;
-          border-radius:10px;
-          box-shadow:0 4px 12px rgba(0,0,0,0.1);
-          border-top:6px solid #2563eb;
-        ">
-
-          <h2 style="color:#2563eb; text-align:center; margin-bottom:5px;">
-            🎉 Booking Confirmed!
-          </h2>
-          <p style="text-align:center; color:#555; margin-top:0;">
-            Thank you for choosing <strong>Gamio</strong>
-          </p>
-
-          <hr style="border:none; height:1px; background:#ddd; margin:20px 0;" />
-
-          <p style="color:#444; font-size:15px;">
-            Hi <strong>${username}</strong>,<br/><br/>
-            Your booking has been successfully confirmed. Below are your details:
-          </p>
-
-          <div style="
-            background:#f0f7ff;
-            padding:15px 20px;
-            border-left:4px solid #2563eb;
-            border-radius:6px;
-            margin-bottom:20px;
-          ">
-            <p><strong>Game:</strong> ${game.name}</p>
-            <p><strong>Date:</strong> ${date}</p>
-            <p><strong>Time:</strong> ${time}</p>
-            <p><strong>Players:</strong> ${people}</p>
-            <p><strong>Total Price:</strong> ₹${price * people}</p>
-          </div>
-
-          <div style="text-align:center; margin:25px 0;">
-            <a href="http://localhost:5000/tickets/ticket-${booking._id}.pdf"
-              style="
-                background:#2563eb;
-                padding:12px 20px;
-                color:white;
-                text-decoration:none;
-                font-size:16px;
-                font-weight:bold;
-                border-radius:6px;
-                display:inline-block;
-              ">
-              Download Your Ticket 🎟️
-            </a>
-          </div>
-
-          <hr style="border:none; height:1px; background:#ddd; margin:25px 0;" />
-
-          <p style="font-size:13px; color:#777; text-align:center;">
-            For assistance, feel free to reply to this email.<br/>
-            Thank you for gaming with <strong>Gamio</strong>! 🎮
-          </p>
-
-          <p style="text-align:center; font-size:12px; color:#aaa; margin-top:30px;">
-            © ${new Date().getFullYear()} Gamio • All Rights Reserved
-          </p>
-
-        </div>
-      </div>
-    `;
-
-    await transporter.sendMail({
-      from: process.env.EMAIL_USER,
-      to: email,
-      subject: `🎉 Booking Confirmed — ${game.name} | Gamio`,
-      html: emailHtml,
-      attachments: [{ filename: "Gamio-Ticket.pdf", path: pdfPath }],
-    });
-
-    res.json({
+    return res.status(201).json({
       success: true,
-      message: "Booking confirmed and Email sent successfully!",
+      message: "Slot reserved. Complete payment to confirm your booking.",
       booking,
     });
-
-  } catch (err) {
-    console.error("BOOKING ERROR:", err);
-    res.status(500).json({
-      success: false,
-      message: "Server error while processing booking.",
-    });
+  } catch (error) {
+    if (reservedSlot) {
+      try {
+        await Slot.findByIdAndUpdate(reservedSlot._id, { isBooked: false });
+      } catch (releaseError) {
+        console.error("Failed to release slot after booking error:", releaseError);
+      }
+    }
+    console.error("Booking reservation error:", error);
+    return res.status(500).json({ success: false, message: "Server error while reserving the slot." });
   }
 });
 
-
-// router.post("/book", protect, async (req, res) => {
-//   try {
-//     const {
-//       username,
-//       email,
-//       venueId,     // FIXED field name
-//       date,
-//       time,
-//       people,
-//       price,
-//     } = req.body;
-
-//     if (!venueId || !date || !time || !email) {
-//       return res.status(400).json({
-//         success: false,
-//         message: "All fields are required.",
-//       });
-//     }
-
-//     // Check if already booked
-//     const existing = await Booking.findOne({
-//       venueId,
-//       date,
-//       time,
-//       status: { $in: ["Pending", "Confirmed"] },
-//     });
-
-//     if (existing) {
-//       return res.status(409).json({
-//         success: false,
-//         message: "This slot is already booked.",
-//       });
-//     }
-
-//     const game = await Game.findById(venueId);
-//     if (!game)
-//       return res.status(404).json({
-//         success: false,
-//         message: "Game not found.",
-//       });
-
-//     const booking = await Booking.create({
-//       username,
-//       email,
-//       venueId,
-//       date,
-//       time,
-//       people,
-//       price,
-//       status: "Confirmed",
-//     });
-
-//     // Mark slot as booked
-//     await Slot.findOneAndUpdate(
-//       { venueId, date, startTime: time },
-//       { isBooked: true }
-//     );
-
-//     // Create ticket PDF
-//     const ticketsDir = path.join(__dirname, "../tickets");
-//     if (!fs.existsSync(ticketsDir)) fs.mkdirSync(ticketsDir);
-
-//     const pdfPath = path.join(ticketsDir, `ticket-${booking._id}.pdf`);
-//     const doc = new PDFDocument();
-//     doc.pipe(fs.createWriteStream(pdfPath));
-
-//     doc.fontSize(22).fillColor("#2563eb").text("🎟️ Gamio Ticket", {
-//       align: "center",
-//     });
-//     doc.moveDown();
-//     doc.fontSize(14).fillColor("black");
-//     doc.text(`Name: ${username}`);
-//     doc.text(`Email: ${email}`);
-//     doc.text(`Game: ${game.name}`);
-//     doc.text(`Date: ${date}`);
-//     doc.text(`Time: ${time}`);
-//     doc.text(`People: ${people}`);
-//     doc.text(`Total Price: ₹${price * people}`);
-//     doc.end();
-
-//     // Send Email
-//     await transporter.sendMail({
-//       from: process.env.EMAIL_USER,
-//       to: email,
-//       subject: `🎉 Booking Confirmed for ${game.name}`,
-//       html: `
-//           <h2>Your Booking is Confirmed!</h2>
-//           <p>Game: ${game.name}</p>
-//           <p>Date: ${date}</p>
-//           <p>Time: ${time}</p>
-//           <a href="http://localhost:5000/tickets/ticket-${booking._id}.pdf">
-//             Download Ticket
-//           </a>
-//         `,
-//       attachments: [
-//         { filename: "Gamio-Ticket.pdf", path: pdfPath }
-//       ],
-//     });
-
-//     res.json({
-//       success: true,
-//       message: "Booking Confirmed!",
-//       booking,
-//     });
-//   } catch (err) {
-//     console.error("BOOKING ERROR:", err);
-//     res.status(500).json({
-//       success: false,
-//       message: "Error processing booking.",
-//     });
-//   }
-// });
-
-/* ------------------------------------
-   📌 GET USER BOOKINGS
------------------------------------- */
 router.get("/", protect, async (req, res) => {
   try {
-    const bookings = await Booking.find({ email: req.user.email }).populate(
-      "venueId"
-    );
-
-    res.json({ success: true, bookings });
-  } catch (err) {
-    console.error("Fetch Error:", err);
-    res.status(500).json({
-      success: false,
-      message: "Error fetching bookings.",
-    });
+    const bookings = await Booking.find({ email: req.user.email })
+      .populate("venueId")
+      .sort({ date: -1 });
+    return res.json({ success: true, bookings });
+  } catch (error) {
+    console.error("Fetch user bookings error:", error);
+    return res.status(500).json({ success: false, message: "Error fetching bookings." });
   }
 });
 
-/* ------------------------------------
-   ❌ CANCEL BOOKING
------------------------------------- */
 router.delete("/:id", protect, async (req, res) => {
   try {
-    const booking = await Booking.findById(req.params.id).populate("venueId");
-
-    if (!booking)
-      return res
-        .status(404)
-        .json({ success: false, message: "Booking not found." });
-
-    if (booking.email !== req.user.email)
-      return res.status(403).json({
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ success: false, message: "Booking not found." });
+    if (booking.email !== req.user.email) {
+      return res.status(403).json({ success: false, message: "Not authorized." });
+    }
+    if (booking.paymentStatus === "Paid") {
+      return res.status(409).json({
         success: false,
-        message: "Not authorized.",
+        message: "Paid bookings cannot be cancelled online. Contact support for assistance.",
       });
+    }
 
     booking.status = "Cancelled";
     await booking.save();
-
-    await Slot.findOneAndUpdate(
-      { venueId: booking.venueId, date: booking.date, startTime: booking.time },
-      { isBooked: false }
-    );
-
-    res.json({ success: true, message: "Booking cancelled." });
-  } catch (err) {
-    console.error("Cancel Error:", err);
-    res.status(500).json({
-      success: false,
-      message: "Error cancelling booking.",
-    });
+    await releaseSlot(booking);
+    return res.json({ success: true, message: "Booking cancelled.", booking });
+  } catch (error) {
+    console.error("Cancel booking error:", error);
+    return res.status(500).json({ success: false, message: "Error cancelling booking." });
   }
 });
 
-/* ------------------------------------
-   🧹 AUTO DELETE OLD BOOKINGS
------------------------------------- */
-setInterval(async () => {
+router.put("/:id/cancel", protect, adminOnly, async (req, res) => {
   try {
-    const today = new Date().toISOString().split("T")[0];
-    await Booking.deleteMany({ date: { $lt: today } });
-    console.log("🧹 Old bookings cleaned");
-  } catch (err) {
-    console.error("Cleanup error:", err);
-  }
-}, 60 * 60 * 1000);
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ success: false, message: "Booking not found." });
+    if (booking.paymentStatus === "Paid") {
+      return res.status(409).json({ success: false, message: "Refund the payment before cancelling this booking." });
+    }
 
-/* ------------------------------------
-   📌 ADMIN — GET ALL BOOKINGS
------------------------------------- */
-router.get("/all", async (req, res) => {
-  try {
-    const bookings = await Booking.find()
-      .populate("venueId")
-      .sort({ date: -1 });
-
-    res.json({ success: true, bookings });
-  } catch (err) {
-    console.error("ADMIN Fetch Error:", err);
-    res.status(500).json({
-      success: false,
-      message: "Error loading bookings.",
-    });
+    booking.status = "Cancelled";
+    await booking.save();
+    await releaseSlot(booking);
+    return res.json({ success: true, message: "Booking cancelled.", booking });
+  } catch (error) {
+    console.error("Admin cancel booking error:", error);
+    return res.status(500).json({ success: false, message: "Error cancelling booking." });
   }
 });
+
+router.delete("/admin/:id", protect, adminOnly, async (req, res) => {
+  try {
+    const booking = await Booking.findById(req.params.id);
+    if (!booking) return res.status(404).json({ success: false, message: "Booking not found." });
+    if (["Paid", "Refunded"].includes(booking.paymentStatus)) {
+      return res.status(409).json({ success: false, message: "Paid booking records cannot be deleted." });
+    }
+
+    await releaseSlot(booking);
+    await booking.deleteOne();
+    return res.json({ success: true, message: "Booking deleted." });
+  } catch (error) {
+    console.error("Admin delete booking error:", error);
+    return res.status(500).json({ success: false, message: "Error deleting booking." });
+  }
+});
+
+router.get("/all", protect, adminOnly, async (req, res) => {
+  try {
+    const bookings = await Booking.find().populate("venueId").sort({ date: -1 });
+    return res.json({ success: true, bookings });
+  } catch (error) {
+    console.error("Fetch all bookings error:", error);
+    return res.status(500).json({ success: false, message: "Error loading bookings." });
+  }
+});
+
+const pendingBookingCleanup = setInterval(async () => {
+  try {
+    const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+    const expired = await Booking.find({ status: "Pending", createdAt: { $lt: cutoff } });
+    for (const booking of expired) {
+      booking.status = "Cancelled";
+      await booking.save();
+      await releaseSlot(booking);
+    }
+  } catch (error) {
+    console.error("Expired pending booking cleanup error:", error);
+  }
+}, 5 * 60 * 1000);
+pendingBookingCleanup.unref();
 
 module.exports = router;
