@@ -1,4 +1,9 @@
+const mongoose = require("mongoose");
 const Game = require("../models/Game");
+
+function hasValidGameId(id) {
+  return mongoose.isObjectIdOrHexString(id);
+}
 
 // Add new game
 exports.createGame = async (req, res) => {
@@ -23,6 +28,10 @@ exports.getGames = async (req, res) => {
 
 // Update game
 exports.updateGame = async (req, res) => {
+  if (!hasValidGameId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid game id" });
+  }
+
   try {
     const game = await Game.findByIdAndUpdate(req.params.id, req.body, { new: true });
     if (!game) return res.status(404).json({ success: false, message: "Game not found" });
@@ -34,6 +43,10 @@ exports.updateGame = async (req, res) => {
 
 // Delete game
 exports.deleteGame = async (req, res) => {
+  if (!hasValidGameId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid game id" });
+  }
+
   try {
     const game = await Game.findByIdAndDelete(req.params.id);
     if (!game) return res.status(404).json({ success: false, message: "Game not found" });
@@ -45,6 +58,10 @@ exports.deleteGame = async (req, res) => {
 
 
 exports.getGameById = async (req, res) => {
+  if (!hasValidGameId(req.params.id)) {
+    return res.status(400).json({ success: false, message: "Invalid game id" });
+  }
+
   try {
     const game = await Game.findById(req.params.id);
     if (!game) {

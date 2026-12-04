@@ -1,8 +1,24 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const router = express.Router();
 const Slot = require("../models/Slot");
 const Game = require("../models/Game");
 const { protect, adminOnly } = require("../middleware/authMiddleware");
+
+function parseCalendarDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return null;
+  }
+
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value
+    ? null
+    : date;
+}
+
+function isValidTime(value) {
+  return typeof value === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+}
 
 /* 
    ADMIN → CREATE SLOTS  
@@ -27,23 +43,15 @@ router.post("/admin", protect, adminOnly, async (req, res) => {
       });
     }
 
-    const game = await Game.findById(venueId);
-    if (!game) {
-      return res.status(404).json({
-        success: false,
-        message: "Game/Venue not found",
-      });
-    }
-
-    const gameLocation = game.place;
-    const start = new Date(`${startDate}T00:00:00.000Z`);
+    const start = parseCalendarDate(startDate);
     const duration = Number(slotDurationMinutes);
     const dayCount = Number(days);
     const slotPrice = Number(price);
     if (
-      Number.isNaN(start.getTime())
-      || !/^\d{2}:\d{2}$/.test(openTime)
-      || !/^\d{2}:\d{2}$/.test(closeTime)
+      !mongoose.isObjectIdOrHexString(venueId)
+      || !start
+      || !isValidTime(openTime)
+      || !isValidTime(closeTime)
       || !Number.isInteger(duration)
       || duration <= 0
       || !Number.isInteger(dayCount)
@@ -55,6 +63,16 @@ router.post("/admin", protect, adminOnly, async (req, res) => {
     ) {
       return res.status(400).json({ success: false, message: "Invalid slot schedule." });
     }
+
+    const game = await Game.findById(venueId);
+    if (!game) {
+      return res.status(404).json({
+        success: false,
+        message: "Game/Venue not found",
+      });
+    }
+
+    const gameLocation = game.place;
     const created = [];
 
     function addMinutes(timeStr, minutes) {
@@ -193,13 +211,22 @@ router.get("/:venueId", async (req, res) => {
       });
     }
 
+    if (!mongoose.isObjectIdOrHexString(venueId)) {
+      return res.status(400).json({ success: false, message: "Venue id is invalid." });
+    }
+
+    const startOfDay = parseCalendarDate(date);
+    if (!startOfDay) {
+      return res.status(400).json({ success: false, message: "Booking date is invalid." });
+    }
+
+    if (location !== undefined && typeof location !== "string") {
+      return res.status(400).json({ success: false, message: "Location is invalid." });
+    }
     if (location) location = location.trim();
 
-    const startOfDay = new Date(date);
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const endOfDay = new Date(date);
-    endOfDay.setHours(23, 59, 59, 999);
+    const endOfDay = new Date(startOfDay);
+    endOfDay.setUTCHours(23, 59, 59, 999);
 
     const filter = {
       venueId,
