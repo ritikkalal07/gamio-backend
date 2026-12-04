@@ -6,6 +6,20 @@ const generateOtp = require("../utils/generateOtp");
 const { sendOtpEmail } = require("../utils/mailer");
 
 const OTP_EXPIRE_MINUTES = Number(process.env.OTP_EXPIRE_MINUTES || 5);
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizedEmail(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function isValidEmail(email) {
+  return EMAIL_PATTERN.test(email);
+}
+
+function findUserByEmail(email) {
+  const escapedEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return User.findOne({ email: { $regex: `^${escapedEmail}$`, $options: "i" } });
+}
 
 async function createAndSendOtp(userId, email, type = "login") {
   const otp = generateOtp(4);
@@ -14,7 +28,13 @@ async function createAndSendOtp(userId, email, type = "login") {
 
   await Otp.deleteMany({ userId, type });
   await Otp.create({ userId, otpHash, type, expiresAt });
-  await sendOtpEmail(email, otp, type === "signup" ? "Signup" : "Login");
+  try {
+    await sendOtpEmail(email, otp, type === "signup" ? "Signup" : "Login");
+  } catch (cause) {
+    const error = new Error("OTP email delivery failed.", { cause });
+    error.code = "OTP_DELIVERY_FAILED";
+    throw error;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -22,12 +42,23 @@ async function createAndSendOtp(userId, email, type = "login") {
 /* -------------------------------------------------------------------------- */
 exports.signup = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+    const email = normalizedEmail(req.body?.email);
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!name || !email || !password) {
-      return res.status(400).json({ success: false, message: "Missing fields" });
+      return res.status(400).json({ success: false, message: "Name, email, and password are required." });
+    }
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email address." });
+    }
+    if (password.length < 8) {
+      return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+    }
+    if (Buffer.byteLength(password, "utf8") > 72) {
+      return res.status(400).json({ success: false, message: "Password must be 72 bytes or fewer." });
     }
 
-    const existing = await User.findOne({ email });
+    const existing = await findUserByEmail(email);
 
     if (existing) {
       if (existing.isVerified) {
@@ -55,7 +86,14 @@ exports.signup = async (req, res) => {
       message: "Signup success — OTP sent to email.",
     });
   } catch (err) {
-    console.error(err);
+    console.error("Signup error:", err);
+    if (err.code === "OTP_DELIVERY_FAILED") {
+      return res.status(503).json({
+        success: false,
+        message: "Your account is pending email verification, but we couldn't send the code. Check your email address and try again.",
+        accountPendingVerification: true,
+      });
+    }
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -65,11 +103,13 @@ exports.signup = async (req, res) => {
 /* -------------------------------------------------------------------------- */
 exports.resendSignupOtp = async (req, res) => {
   try {
-    const { email } = req.body;
+    const email = normalizedEmail(req.body?.email);
     if (!email)
       return res.status(400).json({ success: false, message: "Email is required" });
+    if (!isValidEmail(email))
+      return res.status(400).json({ success: false, message: "Enter a valid email address." });
 
-    const user = await User.findOne({ email });
+    const user = await findUserByEmail(email);
     if (!user)
       return res.status(400).json({ success: false, message: "User not found" });
     if (user.isVerified)
@@ -78,7 +118,10 @@ exports.resendSignupOtp = async (req, res) => {
     await createAndSendOtp(user._id, user.email, "signup");
     return res.json({ success: true, message: "New OTP sent." });
   } catch (err) {
-    console.error(err);
+    console.error("Resend signup OTP error:", err);
+    if (err.code === "OTP_DELIVERY_FAILED") {
+      return res.status(503).json({ success: false, message: "We couldn't send the verification code. Please try again shortly." });
+    }
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -88,11 +131,19 @@ exports.resendSignupOtp = async (req, res) => {
 /* -------------------------------------------------------------------------- */
 exports.verifySignup = async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    const user = await User.findOne({ email });
+    const email = normalizedEmail(req.body?.email);
+    const otp = typeof req.body?.otp === "string" ? req.body.otp.trim() : "";
+    if (!isValidEmail(email) || !otp) {
+      return res.status(400).json({ success: false, message: "A valid email and verification code are required." });
+    }
+    const user = await findUserByEmail(email);
     if (!user) return res.status(400).json({ success: false, message: "Invalid user" });
 
-    const otpDoc = await Otp.findOne({ userId: user._id, type: "signup" });
+    const otpDoc = await Otp.findOne({
+      userId: user._id,
+      type: "signup",
+      expiresAt: { $gt: new Date() },
+    });
     if (!otpDoc)
       return res.status(400).json({ success: false, message: "OTP not found or expired" });
     if (otpDoc.attempts >= 5)
@@ -121,9 +172,13 @@ exports.verifySignup = async (req, res) => {
 /* -------------------------------------------------------------------------- */
 exports.login = async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const email = normalizedEmail(req.body?.email);
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    if (!isValidEmail(email) || !password) {
+      return res.status(400).json({ success: false, message: "A valid email and password are required." });
+    }
 
-    const user = await User.findOne({ email });
+    const user = await findUserByEmail(email);
     if (!user) {
       return res.status(400).json({ success: false, message: "Invalid credentials" });
     }
@@ -160,11 +215,19 @@ exports.login = async (req, res) => {
 /* -------------------------------------------------------------------------- */
 exports.verifyLogin = async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    const user = await User.findOne({ email });
+    const email = normalizedEmail(req.body?.email);
+    const otp = typeof req.body?.otp === "string" ? req.body.otp.trim() : "";
+    if (!isValidEmail(email) || !otp) {
+      return res.status(400).json({ success: false, message: "A valid email and verification code are required." });
+    }
+    const user = await findUserByEmail(email);
     if (!user) return res.status(400).json({ success: false, message: "Invalid user" });
 
-    const otpDoc = await Otp.findOne({ userId: user._id, type: "login" });
+    const otpDoc = await Otp.findOne({
+      userId: user._id,
+      type: "login",
+      expiresAt: { $gt: new Date() },
+    });
     if (!otpDoc)
       return res.status(400).json({ success: false, message: "OTP not found or expired" });
     if (otpDoc.attempts >= 5)
@@ -202,14 +265,21 @@ exports.verifyLogin = async (req, res) => {
 /* -------------------------------------------------------------------------- */
 exports.resendOtp = async (req, res) => {
   try {
-    const { email, type } = req.body;
-    const user = await User.findOne({ email });
+    const email = normalizedEmail(req.body?.email);
+    const type = req.body?.type;
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email address." });
+    }
+    const user = await findUserByEmail(email);
     if (!user) return res.status(400).json({ success: false, message: "Invalid user" });
 
     await createAndSendOtp(user._id, user.email, type === "signup" ? "signup" : "login");
     return res.json({ success: true, message: "OTP resent" });
   } catch (err) {
-    console.error(err);
+    console.error("Resend OTP error:", err);
+    if (err.code === "OTP_DELIVERY_FAILED") {
+      return res.status(503).json({ success: false, message: "We couldn't send the code. Please try again shortly." });
+    }
     return res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -221,8 +291,11 @@ exports.resendOtp = async (req, res) => {
 // Step 1: Send OTP for password reset
 exports.forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
-    const user = await User.findOne({ email });
+    const email = normalizedEmail(req.body?.email);
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ success: false, message: "Enter a valid email address." });
+    }
+    const user = await findUserByEmail(email);
     if (!user)
       return res.status(404).json({ success: false, message: "User not found" });
 
@@ -233,11 +306,20 @@ exports.forgotPassword = async (req, res) => {
     await Otp.deleteMany({ userId: user._id, type: "forgot" });
     await Otp.create({ userId: user._id, otpHash, type: "forgot", expiresAt });
 
-    await sendOtpEmail(user.email, otp, "Forgot");
+    try {
+      await sendOtpEmail(user.email, otp, "Forgot");
+    } catch (cause) {
+      const error = new Error("OTP email delivery failed.", { cause });
+      error.code = "OTP_DELIVERY_FAILED";
+      throw error;
+    }
 
     res.json({ success: true, message: "OTP sent to email for password reset" });
   } catch (err) {
-    console.error(err);
+    console.error("Forgot password error:", err);
+    if (err.code === "OTP_DELIVERY_FAILED") {
+      return res.status(503).json({ success: false, message: "We couldn't send the password reset code. Please try again shortly." });
+    }
     res.status(500).json({ success: false, message: "Server error" });
   }
 };
@@ -245,18 +327,31 @@ exports.forgotPassword = async (req, res) => {
 // Step 2: Verify Forgot OTP
 exports.verifyForgotOtp = async (req, res) => {
   try {
-    const { email, otp } = req.body;
-    const user = await User.findOne({ email });
+    const email = normalizedEmail(req.body?.email);
+    const otp = typeof req.body?.otp === "string" ? req.body.otp.trim() : "";
+    if (!isValidEmail(email) || !otp) {
+      return res.status(400).json({ success: false, message: "A valid email and verification code are required." });
+    }
+    const user = await findUserByEmail(email);
     if (!user)
       return res.status(404).json({ success: false, message: "User not found" });
 
-    const otpDoc = await Otp.findOne({ userId: user._id, type: "forgot" });
+    const otpDoc = await Otp.findOne({
+      userId: user._id,
+      type: "forgot",
+      expiresAt: { $gt: new Date() },
+    });
     if (!otpDoc)
       return res.status(400).json({ success: false, message: "OTP expired or invalid" });
+    if (otpDoc.attempts >= 5)
+      return res.status(400).json({ success: false, message: "Too many attempts" });
 
     const match = await bcrypt.compare(otp, otpDoc.otpHash);
-    if (!match)
+    if (!match) {
+      otpDoc.attempts += 1;
+      await otpDoc.save();
       return res.status(400).json({ success: false, message: "Invalid OTP" });
+    }
 
     await otpDoc.deleteOne();
     const token = jwt.sign(
@@ -274,9 +369,14 @@ exports.verifyForgotOtp = async (req, res) => {
 // Step 3: Reset Password
 exports.resetPassword = async (req, res) => {
   try {
-    const { token, password } = req.body;
+    const token = req.body?.token;
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!token || !password)
       return res.status(400).json({ success: false, message: "Token and password required" });
+    if (password.length < 8)
+      return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
+    if (Buffer.byteLength(password, "utf8") > 72)
+      return res.status(400).json({ success: false, message: "Password must be 72 bytes or fewer." });
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     const user = await User.findById(decoded.id);
@@ -290,6 +390,9 @@ exports.resetPassword = async (req, res) => {
     res.json({ success: true, message: "Password reset successfully" });
   } catch (err) {
     console.error(err);
+    if (err.name === "TokenExpiredError" || err.name === "JsonWebTokenError") {
+      return res.status(400).json({ success: false, message: "Password reset session expired. Request a new code." });
+    }
     res.status(500).json({ success: false, message: "Server error" });
   }
 };

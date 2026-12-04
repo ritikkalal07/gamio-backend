@@ -40,29 +40,46 @@ app.use(
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 app.get("/health", (req, res) => {
-  res.json({ status: "ok" });
+  res.json({
+    status: "ok",
+    databaseConnected: mongoose.connection.readyState === 1,
+  });
 });
 
 // ----------------------------
 // MONGO DB CONNECTION
 // ----------------------------
-let isConnected = false;
+let connectionPromise = null;
 
 async function connectToMongoDB() {
-  if (isConnected) return;
+  if (mongoose.connection.readyState === 1) return;
+  if (connectionPromise) return connectionPromise;
 
-  try {
-    await mongoose.connect(process.env.MONGO_URI);
-    isConnected = true;
-    console.log("MongoDB Connected");
-  } catch (error) {
-    console.error("MongoDB Error:", error.message);
-  }
+  connectionPromise = mongoose.connect(process.env.MONGO_URI, {
+    serverSelectionTimeoutMS: 10000,
+  })
+    .then(() => console.log("MongoDB Connected"))
+    .catch((error) => {
+      console.error("MongoDB Error:", error.message);
+      throw error;
+    })
+    .finally(() => {
+      connectionPromise = null;
+    });
+
+  return connectionPromise;
 }
 
 app.use(async (req, res, next) => {
-  if (!isConnected) await connectToMongoDB();
-  next();
+  try {
+    await connectToMongoDB();
+    next();
+  } catch (error) {
+    res.status(503).json({
+      success: false,
+      message: "Database unavailable. Please try again shortly.",
+    });
+  }
 });
 
 // ----------------------------
