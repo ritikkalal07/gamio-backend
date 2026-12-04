@@ -4,17 +4,9 @@ const User = require("../models/User");
 const Otp = require("../models/Otp");
 const generateOtp = require("../utils/generateOtp");
 const { sendOtpEmail } = require("../utils/mailer");
+const { isValidEmail, normalizedEmail, validateSignupPayload } = require("../utils/authValidation");
 
 const OTP_EXPIRE_MINUTES = Number(process.env.OTP_EXPIRE_MINUTES || 5);
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-function normalizedEmail(value) {
-  return typeof value === "string" ? value.trim().toLowerCase() : "";
-}
-
-function isValidEmail(email) {
-  return EMAIL_PATTERN.test(email);
-}
 
 function findUserByEmail(email) {
   const escapedEmail = email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -42,21 +34,11 @@ async function createAndSendOtp(userId, email, type = "login") {
 /* -------------------------------------------------------------------------- */
 exports.signup = async (req, res) => {
   try {
-    const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
-    const email = normalizedEmail(req.body?.email);
-    const password = typeof req.body?.password === "string" ? req.body.password : "";
-    if (!name || !email || !password) {
-      return res.status(400).json({ success: false, message: "Name, email, and password are required." });
+    const validation = validateSignupPayload(req.body);
+    if (validation.error) {
+      return res.status(400).json({ success: false, message: validation.error });
     }
-    if (!isValidEmail(email)) {
-      return res.status(400).json({ success: false, message: "Enter a valid email address." });
-    }
-    if (password.length < 8) {
-      return res.status(400).json({ success: false, message: "Password must be at least 8 characters." });
-    }
-    if (Buffer.byteLength(password, "utf8") > 72) {
-      return res.status(400).json({ success: false, message: "Password must be 72 bytes or fewer." });
-    }
+    const { name, email, password } = validation;
 
     const existing = await findUserByEmail(email);
 

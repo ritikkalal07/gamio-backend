@@ -11,6 +11,7 @@ const gameRoutes = require("./routes/gameRoutes.js");
 const slotRoutes = require("./routes/slots.js");
 const contactRoutes = require("./routes/contact.js");
 const paymentRoutes = require("./routes/paymentRoutes");
+const { validateSignupPayload } = require("./utils/authValidation");
 
 const User = require("./models/User.js");
 
@@ -44,6 +45,14 @@ app.get("/health", (req, res) => {
     status: "ok",
     databaseConnected: mongoose.connection.readyState === 1,
   });
+});
+
+app.post("/api/register", (req, res, next) => {
+  const validation = validateSignupPayload(req.body);
+  if (validation.error) {
+    return res.status(400).json({ success: false, message: validation.error });
+  }
+  return next();
 });
 
 // ----------------------------
