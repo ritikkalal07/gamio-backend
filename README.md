@@ -1,134 +1,130 @@
 # Gamio Backend
 
-**Repository owner: Ritik Kalal**
+Gamio Backend provides the REST API for the Gamio sports venue booking platform. It supports account verification, venue and slot management, bookings, PayPal payments, and ticket email delivery.
 
-Gamio Backend is a REST API for sports venue discovery, time-slot booking, account
-verification, and PayPal checkout. It is built with Node.js, Express, and MongoDB
-using Mongoose. The frontend is maintained separately.
+- **Production API:** https://gamio-backend-js6q.onrender.com
+- **Health check:** https://gamio-backend-js6q.onrender.com/health
+- **Frontend:** https://gamio-app.vercel.app
+- **Frontend repository:** https://github.com/ritikkalal07/gamio-app
 
-- **Production API:** [gamio-backend-js6q.onrender.com](https://gamio-backend-js6q.onrender.com)
-- **Health check:** [gamio-backend-js6q.onrender.com/health](https://gamio-backend-js6q.onrender.com/health)
-- **Frontend repository:** [ritikkalal07/gamio-app](https://github.com/ritikkalal07/gamio-app)
+## Features
 
-## Technology and module structure
+- Account registration, OTP verification, login, and password recovery
+- JWT-protected routes and admin authorization
+- Venue catalogue and CSV/Excel imports
+- Slot creation, availability, and booking management
+- Server-side PayPal order creation, capture, and refunds
+- PDF ticket generation and email delivery
+- Health endpoint for service and database status
 
-- **Runtime:** Node.js 18
-- **API:** Express 5
-- **Database:** MongoDB with Mongoose models
-- **Authentication:** JWT bearer tokens, password hashing, and email OTP verification
-- **Payments:** PayPal Orders API
-- **Tests:** Node's built-in test runner
+## Technology
 
-The codebase uses CommonJS (`require` and `module.exports`). Its structure is a
-lightweight layered design: route modules define HTTP endpoints, controllers hold
-reusable request handlers where separated, models define MongoDB documents,
-middleware handles authentication and authorization, and utilities handle shared
-validation, imports, email, payments, and ticket generation. Some booking, slot,
-and payment handlers currently live in their route modules.
+- Node.js 18 and Express 5
+- MongoDB with Mongoose
+- CommonJS modules
+- JWT authentication and bcrypt password hashing
+- PayPal Orders and Payments APIs
+- SMTP email and PDFKit ticket generation
+- Node.js built-in test runner
+
+## Project structure
 
 ```text
 config/        Database configuration
 controllers/   Authentication and game request handlers
-middleware/    JWT authentication and admin authorization
+middleware/    Authentication and admin authorization
 models/        Mongoose schemas
 routes/        API route modules
-utils/         Validation, payment, email, ticket, and import helpers
+utils/         Validation, imports, payments, email, and tickets
 validations/   Request validation schemas
-test/          Node.js tests
-server.js      Express app, middleware, route mounting, and health endpoint
+test/          Automated tests
+server.js      Express app, middleware, routes, and health endpoint
 ```
+
+The backend uses a lightweight layered structure. Routes define HTTP endpoints; reusable handlers are separated into controllers where applicable. Some booking, slot, and payment logic remains in route modules.
 
 ## Run locally
 
-1. Install Node.js 18 and MongoDB, or use a MongoDB connection string.
-2. Copy `.env.example` to `.env`.
-3. Set the required values listed under [Environment variables](#environment-variables).
-   Use PayPal Sandbox credentials for local testing.
-4. Install the exact dependencies from the lockfile and start the API:
+Requirements: Node.js 18 and access to a MongoDB database.
 
-   ```sh
+1. Copy `.env.example` to `.env`.
+2. Configure the environment variables below. Use PayPal Sandbox credentials for development.
+3. Install dependencies and start the API:
+
+   ```bash
    npm ci
    npm start
    ```
 
-5. Check `http://localhost:5000/health`.
+4. Check `http://localhost:5000/health`.
 
-The server listens on `PORT`, defaulting to `5000`. Tests run with:
+Run the backend tests:
 
-```sh
+```bash
 npm test
 ```
 
 ## Environment variables
 
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `MONGO_URI` | Yes | MongoDB connection string |
-| `JWT_SECRET` | Yes | Secret used to sign and verify login tokens; use a long, unique random value |
-| `FRONTEND_URL` | Yes for deployment | Allowed frontend origin(s); separate multiple origins with commas |
-| `EMAIL_HOST` | For email features | SMTP server hostname |
-| `EMAIL_PORT` | For email features | SMTP port; defaults to `587` |
-| `EMAIL_USER` | For email features | SMTP username |
-| `EMAIL_PASS` | For email features | SMTP password |
-| `EMAIL_FROM` | No | Sender address; defaults to the SMTP account |
-| `EMAIL_SECURE` | No | Set to `true` for SMTP TLS on port `465`; otherwise defaults to `false` |
-| `OTP_EXPIRE_MINUTES` | No | OTP validity period in minutes; defaults to `5` |
-| `PAYPAL_CLIENT_ID` | For payments | PayPal application client ID |
-| `PAYPAL_SECRET` | For payments | PayPal application secret |
-| `PAYPAL_API_BASE_URL` | No | PayPal API base URL; defaults to Sandbox (`https://api-m.sandbox.paypal.com`) |
-| `PAYPAL_INR_TO_USD_RATE` | No | INR-to-USD conversion rate used for PayPal amounts; defaults to `84` |
-| `PORT` | No | HTTP port; defaults to `5000` |
+| Variable | Purpose |
+| --- | --- |
+| `PORT` | HTTP port; defaults to `5000` |
+| `MONGO_URI` | MongoDB connection string |
+| `JWT_SECRET` | Unique secret used to sign and verify JWTs |
+| `FRONTEND_URL` | Allowed frontend origin; multiple origins can be comma-separated |
+| `EMAIL_HOST` | SMTP server hostname |
+| `EMAIL_PORT` | SMTP port; defaults to `587` |
+| `EMAIL_USER` | SMTP username |
+| `EMAIL_PASS` | SMTP password |
+| `EMAIL_FROM` | Optional sender address |
+| `EMAIL_SECURE` | Set to `true` when using SMTP TLS, typically on port `465` |
+| `OTP_EXPIRE_MINUTES` | OTP validity period; defaults to `5` |
+| `PAYPAL_CLIENT_ID` | PayPal application client ID |
+| `PAYPAL_SECRET` | PayPal application secret |
+| `PAYPAL_API_BASE_URL` | PayPal API URL; defaults to Sandbox |
+| `PAYPAL_INR_TO_USD_RATE` | INR-to-USD conversion rate; defaults to `84` |
 
-Never commit `.env` files or put production credentials in `.env.example`. The
-repository ignores `.env` and `node_modules/`; Render installs dependencies with
-`npm ci`. If a real credential was ever committed, removing the file from the
-current version does not remove it from Git history—rotate that credential.
+Never commit `.env` files or production credentials. If a secret was ever committed, rotate it; deleting the file from the latest version does not remove it from Git history.
 
 ## API overview
 
-All endpoints are mounted under `/api`, except `/health`. Protected endpoints require
-`Authorization: Bearer <JWT>`. Admin endpoints additionally require an account with
-the `admin` role.
+All API routes use the `/api` prefix. Protected routes require:
 
-| Area | Endpoint(s) | Access |
+```http
+Authorization: Bearer <JWT>
+```
+
+| Area | Endpoint | Access |
 | --- | --- | --- |
 | Health | `GET /health` | Public |
-| Account | `POST /register`, `/verify-otp`, `/login`, `/resend-signup-otp`, `/resend-otp`, `/forgot-password`, `/verify-forgot-otp`, `/reset-password` | Public |
-| Games / venues | `GET /games`, `GET /games/:id` | Public |
-| Games / venues | `POST /games`, `PUT /games/:id`, `DELETE /games/:id`, `POST /games/bulk-upload` | Admin |
-| Slots | `GET /slots/:venueId?date=YYYY-MM-DD` | Public |
-| Slots | `POST /slots/admin`, `GET /slots/admin`, `GET /slots/admin/:venueId`, `DELETE /slots/admin/:id` | Admin |
-| Bookings | `POST /bookings/book`, `GET /bookings`, `DELETE /bookings/:id` | Signed-in user |
-| Bookings | `GET /bookings/all`, `PUT /bookings/:id/cancel`, `DELETE /bookings/admin/:id` | Admin |
-| Payments | `POST /payments/create-order`, `POST /payments/capture-order` | Signed-in user |
-| Payments | `POST /payments/refund` | Admin |
-| Contact | `POST /contact` | Public |
-| Contact | `GET /contact` | Admin |
-| User administration | `GET /users`, `PUT /users/:id`, `DELETE /users/:id` | Admin |
+| Accounts | `POST /api/register`, `/api/verify-otp`, `/api/login` | Public |
+| Account recovery | `POST /api/resend-signup-otp`, `/api/resend-otp`, `/api/forgot-password`, `/api/verify-forgot-otp`, `/api/reset-password` | Public |
+| Venues | `GET /api/games`, `GET /api/games/:id` | Public |
+| Venue management | `POST /api/games`, `PUT /api/games/:id`, `DELETE /api/games/:id`, `POST /api/games/bulk-upload` | Admin |
+| Slot availability | `GET /api/slots/:venueId?date=YYYY-MM-DD` | Public |
+| Slot management | `POST /api/slots/admin`, `GET /api/slots/admin`, `GET /api/slots/admin/:venueId`, `DELETE /api/slots/admin/:id` | Admin |
+| Bookings | `POST /api/bookings/book`, `GET /api/bookings`, `DELETE /api/bookings/:id` | Signed-in user |
+| Booking administration | `GET /api/bookings/all`, `PUT /api/bookings/:id/cancel`, `DELETE /api/bookings/admin/:id` | Admin |
+| Payments | `POST /api/payments/create-order`, `POST /api/payments/capture-order` | Signed-in user |
+| Refunds | `POST /api/payments/refund` | Admin |
+| Contact | `POST /api/contact` | Public |
+| Contact administration | `GET /api/contact` | Admin |
+| User administration | `GET /api/users`, `PUT /api/users/:id`, `DELETE /api/users/:id` | Admin |
 
-The venue catalogue is stored in the `Game` model and referenced by bookings and
-slots as `venueId`. The bulk-upload endpoint accepts CSV and Excel files.
+The venue catalogue is stored in the `Game` model. Bookings and slots refer to a venue using `venueId`.
 
-## Deployment on Render
+## Deploy on Render
 
 The repository includes a Render Blueprint in [`render.yaml`](./render.yaml).
 
-1. Import this repository into Render and deploy the Blueprint.
-2. Set the unsynced environment variables in the Render dashboard. Configure
-   `FRONTEND_URL`, MongoDB, JWT, SMTP, and PayPal values there—not in the repository.
-3. Keep the PayPal API URL on Sandbox while testing. For live payments, configure
-   matching live PayPal credentials and set `PAYPAL_API_BASE_URL` to
-   `https://api-m.paypal.com`.
-4. Keep automatic deployment enabled for the branch you intend to deploy.
-5. Verify `/health`, account verification and login, booking, Sandbox payment, and
-   ticket email before enabling live payments.
+1. Connect the backend repository to Render and deploy the Blueprint.
+2. Set database, JWT, email, and PayPal values in the Render environment settings.
+3. Set `FRONTEND_URL` to the deployed frontend origin.
+4. Keep PayPal on Sandbox while testing. For live payments, use matching live credentials and set `PAYPAL_API_BASE_URL=https://api-m.paypal.com`.
+5. Verify health, authentication, venue availability, booking, payment, and ticket email before enabling live payments.
 
-The Blueprint uses `npm ci`, starts the service with `npm start`, and checks
-`/health`. Configure the separately hosted frontend with the deployed API origin as
-`REACT_APP_API_URL` and its matching PayPal client ID as
-`REACT_APP_PAYPAL_CLIENT_ID`.
+The Blueprint installs with `npm ci`, starts with `npm start`, and uses `/health` as its health check. Configure the frontend with the deployed API origin as `REACT_APP_API_URL` and its matching PayPal client ID as `REACT_APP_PAYPAL_CLIENT_ID`.
 
-To grant administrator access, register and verify the account, then update only
-its `user_type` field to `admin` using a trusted MongoDB administration tool. Sign
-out and back in to receive a token with the updated role. Public registration does
-not grant administrator access.
+## Administration
+
+Public registration does not grant admin access. To grant administrator access, register and verify the account, then set its `user_type` to `admin` using a trusted MongoDB administration tool. Sign out and back in so the account receives a token containing the updated role.
